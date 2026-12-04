@@ -9,7 +9,7 @@
     <!-- Google Fonts -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Allura&family=Cinzel:wght@400;700&family=Dancing+Script:wght@400;700&family=Great+Vibes&family=Montserrat:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&display=swap"
+    <link href="https://fonts.googleapis.com/css2?family=Alex+Brush&family=Allura&family=Cinzel:wght@400;700&family=Dancing+Script:wght@400;700&family=Great+Vibes&family=Montserrat:wght@400;700&family=Playfair+Display:ital,wght@0,400;0,700;1,400&family=Noto+Sans+Devanagari:wght@400;700&family=Noto+Sans:wght@400;700&display=swap"
         rel="stylesheet">
 
     <!-- CSS -->
@@ -127,6 +127,7 @@
                             <option value="Verdana" style="font-family: 'Verdana', sans-serif;">Verdana</option>
                             <option value="Trebuchet MS" style="font-family: 'Trebuchet MS', sans-serif;">Trebuchet MS</option>
                             <option value="Impact" style="font-family: 'Impact', sans-serif;">Impact</option>
+                            <option value="Noto Sans Devanagari" style="font-family: 'Noto Sans Devanagari', 'Noto Sans', sans-serif;">Noto Sans Devanagari (मराठी / हिंदी)</option>
                         </select>
                     </div>
 
@@ -454,8 +455,16 @@
                 const isItalic = italicCheckbox.checked;
                 const fontColor = fontColorInput.value || "#000000";
 
-                fontSelect.style.fontFamily = `'${selectedFont}', serif, sans-serif`;
-                fontSampleText.style.fontFamily = `'${selectedFont}', serif, sans-serif`;
+                // Noto Sans Devanagari has no English letters; the server draws those
+                // with Noto Sans, so the preview does the same.
+                const isDevanagari = selectedFont === "Noto Sans Devanagari";
+                const previewFamily = isDevanagari
+                    ? `'Noto Sans Devanagari', 'Noto Sans', sans-serif`
+                    : `'${selectedFont}', serif, sans-serif`;
+
+                fontSelect.style.fontFamily = previewFamily;
+                fontSampleText.style.fontFamily = previewFamily;
+                fontSampleText.textContent = isDevanagari ? "नमुना नाव · Sample Name" : "Sample Student Name";
 
                 fontSampleText.style.fontWeight = isBold ? "bold" : "normal";
                 fontSampleText.style.fontStyle = isItalic ? "italic" : "normal";
@@ -747,4 +756,4 @@
     </script>
 </body>
 
-</html>
+</html>

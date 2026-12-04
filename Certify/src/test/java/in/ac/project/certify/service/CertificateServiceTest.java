@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 1. duplicate names crashed ZIP creation
  * 2. non-English names produced empty file names / unreadable boxes
  * 3. CSV parsing broke on quoted commas, escaped quotes and Excel encodings
+ * plus the Noto Sans Devanagari font for Marathi / Hindi names.
  */
 class CertificateServiceTest {
 
@@ -59,6 +60,30 @@ class CertificateServiceTest {
                 () -> generate("Name\nरितेश मेटे\n".getBytes(StandardCharsets.UTF_8)));
 
         assertTrue(ex.getMessage().contains("cannot display these names"));
+        assertTrue(ex.getMessage().contains("Noto Sans Devanagari"));
+    }
+
+    @Test
+    void marathiNamesRenderWithNotoSansDevanagari() throws Exception {
+        String csv = "Name\nरितेश मेटे\nप्रथमेश सालोखे\nक्षितिज कुलकर्णी\n";
+        List<String> entries = generate(csv.getBytes(StandardCharsets.UTF_8), "Noto Sans Devanagari");
+
+        assertEquals(List.of(
+                "रितेश_मेटे_Certificate.png",
+                "प्रथमेश_सालोखे_Certificate.png",
+                "क्षितिज_कुलकर्णी_Certificate.png"), entries);
+    }
+
+    @Test
+    void mixedEnglishAndMarathiNamesWorkWithNotoSansDevanagari() throws Exception {
+        // Noto Sans Devanagari has no Latin letters; these parts are drawn with Noto Sans.
+        String csv = "Name\nRitesh Mete\nRitesh Mete (रितेश मेटे)\nJosé Núñez\n";
+        List<String> entries = generate(csv.getBytes(StandardCharsets.UTF_8), "Noto Sans Devanagari");
+
+        assertEquals(List.of(
+                "Ritesh_Mete_Certificate.png",
+                "Ritesh_Mete_रितेश_मेटे_Certificate.png",
+                "José_Núñez_Certificate.png"), entries);
     }
 
     @Test
@@ -77,10 +102,14 @@ class CertificateServiceTest {
     }
 
     private List<String> generate(byte[] csvBytes) throws Exception {
+        return generate(csvBytes, "Arial");
+    }
+
+    private List<String> generate(byte[] csvBytes, String font) throws Exception {
         CertificateContainer container = new CertificateContainer(
                 new MockMultipartFile("template", "template.png", "image/png", blankPng()),
                 new MockMultipartFile("csv", "names.csv", "text/csv", csvBytes),
-                400, 200, "Arial", 40, false, false, "#000000");
+                400, 200, font, 40, false, false, "#000000");
 
         byte[] zip = service.generateCertificates(container);
 

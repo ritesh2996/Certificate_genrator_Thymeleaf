@@ -8,7 +8,7 @@
 ## Key Features
 
 - **Interactive Visual Positioning**: Click directly on the live template canvas preview to position where recipient names will appear with precise X and Y coordinate tracking and guide markers.
-- **Typography, Style & Color Customization**: Choose from embedded calligraphic script fonts (*Great Vibes*, *Alex Brush*, *Allura*, *Dancing Script*, *Cinzel*, etc.) or web standard fonts. Includes **Bold**, **Italic**, and custom **Text Color** pickers with quick preset swatches (Black, Gold, Navy, Maroon, Emerald, Charcoal) and adjustable font sizing (1-200 pt).
+- **Typography, Style & Color Customization**: Choose from embedded calligraphic script fonts (*Great Vibes*, *Alex Brush*, *Allura*, *Dancing Script*, *Cinzel*, etc.) or web standard fonts, plus *Noto Sans Devanagari* for Marathi / Hindi names (English parts of mixed names such as "Ritesh (रितेश)" are drawn with the matching *Noto Sans*). Includes **Bold**, **Italic**, and custom **Text Color** pickers with quick preset swatches (Black, Gold, Navy, Maroon, Emerald, Charcoal) and adjustable font sizing (1-200 pt).
 - **Live Typography Preview**: Interactive font dropdown where each font option is styled in its actual typeface, paired with a real-time live sample preview card showing how text will render.
 - **Multi-Format Image Support**: Upload background certificate templates in `JPG`, `PNG`, `GIF`, `BMP`, or `WebP` formats (up to 10 MB).
 - **Batch Processing via CSV**: Upload a CSV file containing up to 500 student/recipient names per batch.

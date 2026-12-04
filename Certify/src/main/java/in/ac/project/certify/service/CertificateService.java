@@ -9,6 +9,8 @@ import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
 import java.awt.*;
+import java.awt.font.TextAttribute;
+import java.awt.font.TextLayout;
 import java.awt.image.BufferedImage;
 import java.io.*;
 import java.nio.ByteBuffer;
@@ -17,6 +19,7 @@ import java.nio.charset.Charset;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.text.AttributedString;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -52,27 +55,38 @@ public class CertificateService {
             Map.entry("Courier New", "CourierNew-Regular.ttf"),
             Map.entry("Verdana", "Verdana-Regular.ttf"),
             Map.entry("Trebuchet MS", "TrebuchetMS-Regular.ttf"),
-            Map.entry("Impact", "Impact-Regular.ttf")
+            Map.entry("Impact", "Impact-Regular.ttf"),
+            Map.entry("Noto Sans Devanagari", "NotoSansDevanagari-Regular.ttf")
+    );
+
+    /**
+     * Fonts that are not offered in the dropdown but are used to fill gaps in a
+     * selected font. Noto Sans Devanagari has no Latin letters, digits or brackets,
+     * so the English parts of names ("Ritesh Mete", "Ritesh (Mete)") are drawn
+     * with its matching Latin companion, Noto Sans.
+     */
+    private static final Map<String, String> FALLBACK_FONT_FILE_MAP = Map.of(
+            "Noto Sans", "NotoSans-Regular.ttf"
+    );
+
+    /** Selected font -> font used for the characters it cannot draw. */
+    private static final Map<String, String> FALLBACK_FOR_FONT = Map.of(
+            "Noto Sans Devanagari", "Noto Sans"
     );
 
     private final Map<String, Font> fontCache = new ConcurrentHashMap<>();
 
     @PostConstruct
     public void initFonts() {
-        for (Map.Entry<String, String> entry : FONT_FILE_MAP.entrySet()) {
-            String fontName = entry.getKey();
-            String fontFile = entry.getValue();
-            try (InputStream is = getClass().getResourceAsStream("/fonts/" + fontFile)) {
-                if (is != null) {
-                    Font baseFont = Font.createFont(Font.TRUETYPE_FONT, is);
-                    fontCache.put(fontName, baseFont);
-                    logger.info("Loaded font: {}", fontName);
-                } else {
-                    logger.error("Font resource not found: /fonts/{}", fontFile);
-                }
-            } catch (Exception e) {
-                logger.error("Failed to load font file /fonts/{} for font '{}'", fontFile, fontName, e);
-            }
+        FONT_FILE_MAP.forEach(this::preloadFont);
+        FALLBACK_FONT_FILE_MAP.forEach(this::preloadFont);
+    }
+
+    private void preloadFont(String fontName, String fontFile) {
+        try {
+            getBaseFont(fontName, fontFile);
+        } catch (Exception e) {
+            logger.error("Failed to load font file /fonts/{} for font '{}'", fontFile, fontName, e);
         }
     }
 
@@ -82,25 +96,41 @@ public class CertificateService {
         }
 
         String key = fontName.trim();
-        Font baseFont = fontCache.get(key);
+        return getBaseFont(key, FONT_FILE_MAP.get(key)).deriveFont(fontStyle, (float) fontSize);
+    }
 
-        if (baseFont == null) {
-            String fontFile = FONT_FILE_MAP.get(key);
-            try (InputStream is = getClass().getResourceAsStream("/fonts/" + fontFile)) {
-                if (is == null) {
-                    logger.error("Font resource not found: /fonts/{}", fontFile);
-                    throw new IllegalArgumentException("Unsupported font: " + fontName);
-                }
-                baseFont = Font.createFont(Font.TRUETYPE_FONT, is);
-                fontCache.put(key, baseFont);
-                logger.info("Loaded font: {}", key);
-            } catch (Exception e) {
-                logger.error("Failed to load font resource /fonts/{} for font '{}'", fontFile, key, e);
-                throw new IllegalArgumentException("Unsupported font: " + fontName);
-            }
+    /**
+     * Returns the hidden fallback font for the selected font (same style and size),
+     * or null if the selected font has none.
+     */
+    private Font loadFallbackFont(String fontName, int fontStyle, int fontSize) {
+        String fallbackName = fontName == null ? null : FALLBACK_FOR_FONT.get(fontName.trim());
+        if (fallbackName == null) {
+            return null;
+        }
+        return getBaseFont(fallbackName, FALLBACK_FONT_FILE_MAP.get(fallbackName))
+                .deriveFont(fontStyle, (float) fontSize);
+    }
+
+    private Font getBaseFont(String fontName, String fontFile) {
+        Font baseFont = fontCache.get(fontName);
+        if (baseFont != null) {
+            return baseFont;
         }
 
-        return baseFont.deriveFont(fontStyle, (float) fontSize);
+        try (InputStream is = getClass().getResourceAsStream("/fonts/" + fontFile)) {
+            if (is == null) {
+                logger.error("Font resource not found: /fonts/{}", fontFile);
+                throw new IllegalArgumentException("Unsupported font: " + fontName);
+            }
+            baseFont = Font.createFont(Font.TRUETYPE_FONT, is);
+            fontCache.put(fontName, baseFont);
+            logger.info("Loaded font: {}", fontName);
+            return baseFont;
+        } catch (IOException | FontFormatException e) {
+            logger.error("Failed to load font resource /fonts/{} for font '{}'", fontFile, fontName, e);
+            throw new IllegalArgumentException("Unsupported font: " + fontName);
+        }
     }
 
     /**
@@ -391,18 +421,34 @@ public class CertificateService {
         }
 
         Font selectedFont = loadFont(font, fontStyle, fontSize);
+        Font fallbackFont = loadFallbackFont(font, fontStyle, fontSize);
         g2d.setFont(selectedFont);
         g2d.setColor(parseColor(fontColor));
 
-        FontMetrics metrics = g2d.getFontMetrics();
+        if (fallbackFont == null || selectedFont.canDisplayUpTo(studentName) == -1) {
+            // The selected font can draw the whole name: unchanged original behaviour.
+            FontMetrics metrics = g2d.getFontMetrics();
 
-        int textWidth = metrics.stringWidth(studentName);
+            int textWidth = metrics.stringWidth(studentName);
 
-        int textX = nameX - (textWidth / 2);
+            int textX = nameX - (textWidth / 2);
 
-        int textY = nameY + (metrics.getAscent() - metrics.getDescent()) / 2;
+            int textY = nameY + (metrics.getAscent() - metrics.getDescent()) / 2;
 
-        g2d.drawString(studentName, textX, textY);
+            g2d.drawString(studentName, textX, textY);
+        } else {
+            // Mixed name such as "Ritesh (Marathi name)": draw each part with the font that has it.
+            TextLayout layout = new TextLayout(
+                    buildMixedFontText(studentName, selectedFont, fallbackFont).getIterator(),
+                    g2d.getFontRenderContext());
+
+            float textX = nameX - layout.getAdvance() / 2;
+
+            float textY = nameY + (layout.getAscent() - layout.getDescent()) / 2;
+
+            layout.draw(g2d, textX, textY);
+        }
+
         g2d.dispose();
 
         File certificateFile = new File(outputDir, fileName);
@@ -413,17 +459,48 @@ public class CertificateService {
     }
 
     /**
+     * Marks each run of characters with the font that can draw it: the selected
+     * font where possible, otherwise the fallback font.
+     */
+    private AttributedString buildMixedFontText(String text, Font primary, Font fallback) {
+        AttributedString attributed = new AttributedString(text);
+
+        int runStart = 0;
+        Font runFont = null;
+        int i = 0;
+        while (i < text.length()) {
+            int codePoint = text.codePointAt(i);
+            Font charFont = primary.canDisplay(codePoint) ? primary : fallback;
+
+            if (runFont != null && charFont != runFont) {
+                attributed.addAttribute(TextAttribute.FONT, runFont, runStart, i);
+                runStart = i;
+            }
+            runFont = charFont;
+            i += Character.charCount(codePoint);
+        }
+        if (runFont != null) {
+            attributed.addAttribute(TextAttribute.FONT, runFont, runStart, text.length());
+        }
+        return attributed;
+    }
+
+    /**
      * Fails early if the chosen font has no glyphs for some names (for example
      * Marathi/Hindi names with a Latin-only font). Otherwise Java silently draws
      * empty boxes and the user downloads unusable certificates.
      */
     private void validateFontSupportsNames(String fontName, List<String> students) {
         Font font = loadFont(fontName, Font.PLAIN, 12);
+        Font fallback = loadFallbackFont(fontName, Font.PLAIN, 12);
         List<String> unsupported = new ArrayList<>();
+        boolean hasDevanagari = false;
 
         for (String name : students) {
-            if (font.canDisplayUpTo(name) != -1) {
+            if (!canDisplay(name, font, fallback)) {
                 unsupported.add(name);
+                hasDevanagari |= name.codePoints()
+                        .anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.DEVANAGARI);
             }
         }
 
@@ -433,8 +510,14 @@ public class CertificateService {
                     + (unsupported.size() > shown ? " and " + (unsupported.size() - shown) + " more" : "");
             throw new IllegalArgumentException(
                     "The font '" + fontName.trim() + "' cannot display these names: " + examples
-                            + ". Choose a font that supports these characters.");
+                            + ". Choose a font that supports these characters."
+                            + (hasDevanagari ? " For Marathi or Hindi names, choose 'Noto Sans Devanagari'." : ""));
         }
+    }
+
+    private boolean canDisplay(String text, Font primary, Font fallback) {
+        return text.codePoints().allMatch(cp ->
+                primary.canDisplay(cp) || (fallback != null && fallback.canDisplay(cp)));
     }
 
     /**
