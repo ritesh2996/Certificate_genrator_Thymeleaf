@@ -11,10 +11,18 @@ import javax.imageio.ImageIO;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.CodingErrorAction;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -95,40 +103,117 @@ public class CertificateService {
         return baseFont.deriveFont(fontStyle, (float) fontSize);
     }
 
+    /**
+     * Reads recipient names from the first column of the CSV, skipping the header row.
+     * Handles quoted fields ("Mete, Ritesh"), escaped quotes ("" inside quotes),
+     * line breaks inside quotes, Excel's UTF-8 BOM, and files saved by Excel in
+     * Windows-1252 ("CSV" instead of "CSV UTF-8").
+     */
     private List<String> readCSVFile(MultipartFile csv) throws IOException {
 
+        String content = decodeCsv(csv.getBytes());
+
         List<String> students = new ArrayList<>();
+        boolean isHeader = true;
 
-        try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(csv.getInputStream()))) {
+        for (List<String> row : parseCsv(content)) {
 
-            String line;
-            boolean isFirstLine = true;
+            if (isHeader) {
+                isHeader = false;
+                continue;
+            }
 
-            while ((line = br.readLine()) != null) {
+            if (row.isEmpty()) {
+                continue;
+            }
 
-                if (isFirstLine) {
-                    isFirstLine = false;
-                    continue;
-                }
+            String studentName = row.get(0).trim();
 
-                if (line.trim().isEmpty()) {
-                    continue;
-                }
-
-                String[] data = line.split(",");
-
-                if (data.length > 0) {
-                    String studentName = data[0].trim();
-
-                    if (!studentName.isEmpty()) {
-                        students.add(studentName);
-                    }
-                }
+            if (!studentName.isEmpty()) {
+                students.add(studentName);
             }
         }
 
         return students;
+    }
+
+    /**
+     * Decodes CSV bytes as UTF-8 (removing a BOM if present). If the bytes are not
+     * valid UTF-8, falls back to Windows-1252, which Excel uses for plain "CSV".
+     */
+    private String decodeCsv(byte[] bytes) {
+        int offset = 0;
+        if (bytes.length >= 3 && (bytes[0] & 0xFF) == 0xEF && (bytes[1] & 0xFF) == 0xBB && (bytes[2] & 0xFF) == 0xBF) {
+            offset = 3;
+        }
+
+        ByteBuffer buffer = ByteBuffer.wrap(bytes, offset, bytes.length - offset);
+        try {
+            return StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(buffer)
+                    .toString();
+        } catch (CharacterCodingException e) {
+            logger.info("CSV is not valid UTF-8, reading it as Windows-1252.");
+            return new String(bytes, offset, bytes.length - offset, Charset.forName("windows-1252"));
+        }
+    }
+
+    /**
+     * Minimal RFC 4180 CSV parser: splits text into rows of fields.
+     */
+    private List<List<String>> parseCsv(String content) {
+        List<List<String>> rows = new ArrayList<>();
+        List<String> row = new ArrayList<>();
+        StringBuilder field = new StringBuilder();
+        boolean inQuotes = false;
+        boolean rowHasContent = false;
+
+        for (int i = 0; i < content.length(); i++) {
+            char c = content.charAt(i);
+
+            if (inQuotes) {
+                if (c == '"') {
+                    if (i + 1 < content.length() && content.charAt(i + 1) == '"') {
+                        field.append('"');   // "" inside quotes is a literal quote
+                        i++;
+                    } else {
+                        inQuotes = false;
+                    }
+                } else {
+                    field.append(c);
+                }
+            } else if (c == '"') {
+                inQuotes = true;
+                rowHasContent = true;
+            } else if (c == ',') {
+                row.add(field.toString());
+                field.setLength(0);
+                rowHasContent = true;
+            } else if (c == '\r' || c == '\n') {
+                if (c == '\r' && i + 1 < content.length() && content.charAt(i + 1) == '\n') {
+                    i++;
+                }
+                if (rowHasContent || field.length() > 0) {
+                    row.add(field.toString());
+                    rows.add(row);
+                }
+                row = new ArrayList<>();
+                field.setLength(0);
+                rowHasContent = false;
+            } else {
+                field.append(c);
+                rowHasContent = true;
+            }
+        }
+
+        if (rowHasContent || field.length() > 0) {
+            row.add(field.toString());
+            rows.add(row);
+        }
+
+        return rows;
     }
 
     private void validateInputs(MultipartFile template,
@@ -212,18 +297,24 @@ public class CertificateService {
                     "CSV contains too many records. A maximum of 500 certificates can be generated per request.");
         }
 
+        validateFontSupportsNames(font, students);
+
         File requestDir = null;
 
         try {
             requestDir = Files.createTempDirectory("cert_job_").toFile();
 
             List<File> generatedFiles = new ArrayList<>();
+            // File names already used in this batch, so repeated names get _2, _3, ...
+            Set<String> usedFileNames = new HashSet<>();
 
             logger.info("Generating certificates using font: {}", font);
 
             for (String studentName : students) {
 
                 try {
+
+                    String fileName = buildUniqueFileName(studentName, usedFileNames);
 
                     File certFile = generateSingleCertificate(
                             templateImage,
@@ -235,6 +326,7 @@ public class CertificateService {
                             isBold,
                             isItalic,
                             fontColor,
+                            fileName,
                             requestDir);
 
                     generatedFiles.add(certFile);
@@ -273,6 +365,7 @@ public class CertificateService {
             boolean isBold,
             boolean isItalic,
             String fontColor,
+            String fileName,
             File outputDir) throws IOException {
 
         BufferedImage certificate = new BufferedImage(
@@ -312,16 +405,63 @@ public class CertificateService {
         g2d.drawString(studentName, textX, textY);
         g2d.dispose();
 
-        String filename = studentName
-                .replaceAll("\\s+", "_")
-                .replaceAll("[^a-zA-Z0-9._-]", "")
-                + "_Certificate.png";
-
-        File certificateFile = new File(outputDir, filename);
+        File certificateFile = new File(outputDir, fileName);
 
         ImageIO.write(certificate, "png", certificateFile);
 
         return certificateFile;
+    }
+
+    /**
+     * Fails early if the chosen font has no glyphs for some names (for example
+     * Marathi/Hindi names with a Latin-only font). Otherwise Java silently draws
+     * empty boxes and the user downloads unusable certificates.
+     */
+    private void validateFontSupportsNames(String fontName, List<String> students) {
+        Font font = loadFont(fontName, Font.PLAIN, 12);
+        List<String> unsupported = new ArrayList<>();
+
+        for (String name : students) {
+            if (font.canDisplayUpTo(name) != -1) {
+                unsupported.add(name);
+            }
+        }
+
+        if (!unsupported.isEmpty()) {
+            int shown = Math.min(unsupported.size(), 5);
+            String examples = String.join(", ", unsupported.subList(0, shown))
+                    + (unsupported.size() > shown ? " and " + (unsupported.size() - shown) + " more" : "");
+            throw new IllegalArgumentException(
+                    "The font '" + fontName.trim() + "' cannot display these names: " + examples
+                            + ". Choose a font that supports these characters.");
+        }
+    }
+
+    /**
+     * Builds the PNG file name for one recipient and makes sure it is unique
+     * within the batch: "John_Doe_Certificate.png", then "John_Doe_2_Certificate.png", ...
+     * Without this, two rows with the same name produce the same ZIP entry and
+     * ZipOutputStream fails the whole request with "duplicate entry".
+     */
+    private String buildUniqueFileName(String studentName, Set<String> usedFileNames) {
+        // Keep letters, accents and digits from any language (Marathi, Hindi, accented Latin);
+        // drop only characters that are unsafe in file names.
+        String baseName = studentName
+                .replaceAll("\\s+", "_")
+                .replaceAll("[^\\p{L}\\p{M}\\p{N}._-]", "")
+                .replaceAll("^[._]+|[._]+$", "");
+
+        if (baseName.isEmpty()) {
+            baseName = "Recipient";
+        }
+
+        String candidate = baseName;
+        int counter = 2;
+        // Compare case-insensitively: Windows treats John_Doe and john_doe as the same file.
+        while (!usedFileNames.add(candidate.toLowerCase(Locale.ROOT))) {
+            candidate = baseName + "_" + counter++;
+        }
+        return candidate + "_Certificate.png";
     }
 
     private File createZipFile(List<File> generatedFiles, File outputDir) throws IOException {
